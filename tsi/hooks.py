@@ -29,7 +29,7 @@ app_license = "MIT"
 # page_js = {"page" : "public/js/file.js"}
 
 # include js in doctype views
-# doctype_js = {"doctype" : "public/js/doctype.js"}
+doctype_js = {"Attendance" : "public/js/attendance.js"}
 # doctype_list_js = {"doctype" : "public/js/doctype_list.js"}
 # doctype_tree_js = {"doctype" : "public/js/doctype_tree.js"}
 # doctype_calendar_js = {"doctype" : "public/js/doctype_calendar.js"}
@@ -239,13 +239,16 @@ doc_events = {
 	# },
 	# 
     "Attendance":{
-		'before_insert': ['tsi.tsinterseats.doctype.early_out.early_out.early']
+		'before_insert': ['tsi.tsinterseats.doctype.early_out.early_out.early','tsi.tsinterseats.doctype.late_entry.late_entry.late'],
+		'before_save': 'tsi.custom.capture_correction_history'
 	},
     "Employee":{
 		"validate": "tsi.employee_custom.inactive_employee"
 	},
     "Leave Application": {
-		"after_insert": ["tsi.leave_custom.get_casual_leaves","tsi.leave_custom.cl_el_restriction","tsi.leave_custom.el_restriction"]
+		"after_insert": ["tsi.leave_custom.get_casual_leaves","tsi.leave_custom.cl_el_restriction","tsi.leave_custom.el_restriction"],
+		"on_submit": "tsi.mark_attendance.leave_application_attendance_sync",
+		"on_cancel": "tsi.mark_attendance.leave_application_attendance_sync"
 	},
     'Scheduled Job Log':{
        "validate":"tsi.schedule_custom.schedule_log_fail" 

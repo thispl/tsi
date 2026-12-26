@@ -8,6 +8,7 @@ import frappe
 from frappe.utils import add_days, getdate
 import frappe
 from frappe.utils import date_diff, getdate,get_datetime
+from tsi.mark_attendance import attendance_sync_allowed, enqueue_attendance_resync
 
 status_map = {
 	"Present": "P",
@@ -27,10 +28,11 @@ status_map = {
 class MissPunchApplication(Document):
 
 	def on_submit(self):
+		if not attendance_sync_allowed(self):
+			return
 		# actual in and out will be reflected to the attendance
 		att = frappe.db.exists('Attendance',{'attendance_date':self.date,'employee':self.employee,'docstatus':('!=',2)})
 		if att:
-			frappe.errprint("Hello")
 			attendance = frappe.get_doc("Attendance",{'attendance_date':self.date,'employee':self.employee,'docstatus':('!=',2)})
 	
 			# attendance.in_time = self.in_punch
@@ -113,11 +115,12 @@ class MissPunchApplication(Document):
 			attendance.shift_status = ss
 			# attendance.save(ignore_permissions=True)
 
-			frappe.db.commit()
+		enqueue_attendance_resync(self.employee, self.date, self.date)
 	def on_cancel(self):
 		if frappe.db.exists("Attendance",{'attendance_date':self.date,'employee':self.employee,'miss_punch_marked':self.name}):
 			att=frappe.get_doc("Attendance",{'attendance_date':self.date,'employee':self.employee,'miss_punch_marked':self.name})
 			frappe.db.set_value("Attendance",att.name,"miss_punch_marked",'')
+			enqueue_attendance_resync(self.employee, self.date, self.date)
 def check_holiday(date, emp):
 	holiday_list = frappe.db.get_value('Employee', {'name': emp}, 'holiday_list')
 	holiday = frappe.db.sql("""select `tabHoliday`.holiday_date, `tabHoliday`.weekly_off ,`tabHoliday`.others

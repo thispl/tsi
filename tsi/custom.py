@@ -927,6 +927,8 @@ def update_late_entry_time():
 
 @frappe.whitelist()		
 def update_shift_status(doc,method):
+        if doc.get('manually_corrected'):
+            return
         s_status = att_shift_status_with_employee(doc.attendance_date, doc.attendance_date, doc.employee)
         if doc.status == 'On Leave':
             doc.shift_status=s_status
@@ -1000,3 +1002,87 @@ def update_ot():
 #         frappe.throw("Please enter a Job/Work before sending to Level 1 Approver.")
 #     if job_work_value and doc.workflow_state == "L1 Pending":
 #         doc.workflow_state = "L1 Pending"
+
+@frappe.whitelist()
+def correct_attendance(attendance, corrected_values):
+    # apply manual corrections to an attendance record (used for submitted docs),
+    # record the changed fields in the Correction History table and a Version
+    # entry, and flag the record so the scheduled job does not overwrite it
+    if isinstance(corrected_values, str):
+        corrected_values = json.loads(corrected_values)
+    doc = frappe.get_doc("Attendance", attendance)
+    if doc.docstatus == 2:
+        frappe.throw(_("Cancelled attendance cannot be corrected."))
+    if not doc.has_permission("write"):
+        frappe.throw(_("Not permitted to correct this attendance."), frappe.PermissionError)
+    changed = []
+    for fieldname, new_value in (corrected_values or {}).items():
+        df = doc.meta.get_field(fieldname)
+        if not df:
+            continue
+        old_value = doc.get(fieldname)
+        if cast_or_empty(df.fieldtype, old_value) != cast_or_empty(df.fieldtype, new_value):
+            changed.append([fieldname, cstr(old_value), cstr(new_value)])
+            doc.db_set(fieldname, new_value)
+    if changed:
+        doc.db_set("manually_corrected", 1)
+        insert_correction_log(doc.name, changed)
+        version = frappe.new_doc("Version")
+        version.ref_doctype = "Attendance"
+        version.docname = doc.name
+        version.data = frappe.as_json({
+            "changed": changed,
+            "added": [],
+            "removed": [],
+            "row_changed": [],
+        })
+        version.flags.ignore_links = True
+        version.insert(ignore_permissions=True)
+        frappe.db.commit()
+    return changed
+
+def cast_or_empty(fieldtype, value):
+    # return a comparable value for change detection - treat None and empty
+    # strings as the same empty value before type casting (casting None for
+    # Datetime returns the current time and produces false diffs)
+    if cstr(value) == '':
+        return ''
+    from frappe.utils.data import cast_fieldtype
+    return cast_fieldtype(fieldtype, value, show_warning=False)
+
+def insert_correction_log(attendance_name, changed):
+    # insert a single Correction History row for the save (used for submitted docs
+    # which cannot be saved through the normal save path)
+    meta = frappe.get_meta("Attendance")
+    frappe.get_doc({
+        "doctype": "Attendance Correction Log",
+        "parent": attendance_name,
+        "parenttype": "Attendance",
+        "parentfield": "correction_history",
+        "from_value": ", ".join("%s: %s" % (meta.get_field(f).label if meta.get_field(f) else f, o) for f, o, n in changed),
+        "to_value": ", ".join("%s: %s" % (meta.get_field(f).label if meta.get_field(f) else f, n) for f, o, n in changed),
+    }).insert(ignore_permissions=True)
+
+def capture_correction_history(doc, method):
+    # doc event on Attendance - log field-level corrections into the
+    # correction_history child table when a manually corrected draft is saved
+    if not doc.get('manually_corrected'):
+        return
+    before = doc.get_doc_before_save()
+    if not before:
+        return
+    from frappe.model import no_value_fields
+    skip_fields = {'manually_corrected', 'correction_history', 'amended_from', 'naming_series'}
+    changed = []
+    for df in doc.meta.fields:
+        if df.fieldtype in no_value_fields or df.fieldname in skip_fields:
+            continue
+        old_value = before.get(df.fieldname)
+        new_value = doc.get(df.fieldname)
+        if cast_or_empty(df.fieldtype, old_value) != cast_or_empty(df.fieldtype, new_value):
+            changed.append((df.label or df.fieldname, cstr(old_value), cstr(new_value)))
+    if changed:
+        doc.append('correction_history', {
+            'from_value': ", ".join("%s: %s" % (f, o) for f, o, n in changed),
+            'to_value': ", ".join("%s: %s" % (f, n) for f, o, n in changed),
+        })

@@ -2,6 +2,14 @@
 // For license information, please see license.txt
 
 frappe.ui.form.on('Attendance Regularize', {
+	onload(frm) {
+		// Clear date prefilled from list filters / route options so a stale
+		// date is never carried into a new application
+		if (frm.is_new() && frappe.route_options && 'attendance_date' in frappe.route_options) {
+			frm.set_value('attendance_date', null);
+			delete frappe.route_options.attendance_date;
+		}
+	},
 	before_save(frm){
 		if(frm.doc.in_time==0){
 			frm.set_value("corrected_in","")

@@ -3,7 +3,7 @@ import frappe
 from frappe.model.document import Document
 from frappe import _
 from datetime import datetime, timedelta
-from tsi.mark_attendance import update_att_with_employee
+from tsi.mark_attendance import update_att_with_employee, attendance_sync_allowed, enqueue_attendance_resync
 
 class OnDutyApplication(Document):
     def validate(self):
@@ -24,10 +24,10 @@ class OnDutyApplication(Document):
                 except ValueError:
                     frappe.throw(_("Invalid time format"))
     def on_submit(self):
+        if not attendance_sync_allowed(self):
+            return
         # Check if the submitted OnDuty application has a shift type, date, and session
-        frappe.errprint('attendance11111')
         if self.shift and self.od_date and self.session:
-            frappe.errprint('attendance')
             if isinstance(self.from_time, str):
                 try:
                     start_time = datetime.strptime(self.from_time, "%H:%M:%S.%f")
@@ -61,14 +61,12 @@ class OnDutyApplication(Document):
                 "employee": self.employee,
                 "attendance_date": self.od_date
             })
-            frappe.errprint(attendance)
             if attendance:
                 attendance_doc = frappe.get_doc("Attendance", attendance)
                 if self.session == 'Flexible':
                     attendance_doc.on_duty_application = self.name
                     attendance_doc.session_from_time = self.flexible_time
                     attendance_doc.session_to_time = self.flexible_to_time
-                    frappe.errprint("TEST!")
                     if isinstance(self.flexible_time, str):
                         try:
                             start_time_flex = datetime.strptime(self.flexible_time, "%H:%M:%S.%f")
@@ -92,8 +90,6 @@ class OnDutyApplication(Document):
                         time_str = f"{hours:02}:{minutes:02}:{seconds:02}"
                         end_time_flex = datetime.strptime(time_str, "%H:%M:%S")
                     time_difference = end_time_flex - start_time_flex
-                    frappe.errprint("TEST2")
-                    frappe.errprint(attendance_doc.name)
                     total_seconds = time_difference.total_seconds()
                     hours, remainder = divmod(total_seconds, 3600)
                     minutes, seconds = divmod(remainder, 60)
@@ -169,6 +165,7 @@ class OnDutyApplication(Document):
                     attendance_doc.total_working_hours = formatted_total_hours
                     attendance_doc.save(ignore_permissions=True)
                 # attendance_doc.insert()
+            enqueue_attendance_resync(self.employee, self.od_date, self.od_date)
         elif self.session !="Flexible":
             frappe.msgprint(_("Please provide shift type, date, and session for the OnDuty application."))
 
@@ -176,6 +173,8 @@ class OnDutyApplication(Document):
         if frappe.db.exists('Attendance',{'on_duty_application':self.name,'docstatus':['!=',2]}):
             att=frappe.db.get_value('Attendance',{'docstatus':['!=',2],'on_duty_application':self.name},['name'])
             frappe.db.set_value('Attendance',att,'on_duty_application','')
+            frappe.db.set_value('Attendance',att,'session_from_time',None)
+            frappe.db.set_value('Attendance',att,'session_to_time',None)
             if frappe.db.exists("Overtime Request",{'on_duty_application':self.name,'docstatus':['!=',2]}):
                 ot=frappe.db.get_value("Overtime Request",{'on_duty_application':self.name,'docstatus':['!=',2]},['name'])
                 frappe.db.set_value("Overtime Request",ot,'on_duty_application','')

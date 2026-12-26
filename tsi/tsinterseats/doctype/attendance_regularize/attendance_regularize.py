@@ -17,7 +17,7 @@ import math
 from frappe.utils import add_months, cint, flt, getdate, time_diff_in_hours
 import datetime as dt
 from datetime import datetime, timedelta
-from tsi.mark_attendance import update_att_with_employee
+from tsi.mark_attendance import update_att_with_employee, attendance_sync_allowed
 
 class AttendanceRegularize(Document):
     # def on_cancel(self):
@@ -161,6 +161,8 @@ class AttendanceRegularize(Document):
 
 
     def on_submit(self):
+        if not attendance_sync_allowed(self):
+            return
         if frappe.db.exists("Attendance", self.attendance_marked):
             # att_data = frappe.db.get_value(
             #     "Attendance", self.attendance_marked,

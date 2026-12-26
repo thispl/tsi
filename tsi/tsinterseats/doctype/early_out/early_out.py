@@ -9,6 +9,7 @@ from frappe.model.document import Document
 from frappe.utils import get_first_day, get_last_day, format_datetime,get_url_to_form,today
 from frappe.utils import time_diff
 from dateutil.relativedelta import relativedelta
+from tsi.mark_attendance import attendance_sync_allowed, enqueue_attendance_resync
 class EarlyOut(Document):
     def validate(self):
         # error will be thrown when permission hours exceeds 60 minutes
@@ -35,13 +36,28 @@ class EarlyOut(Document):
         if count > 2:
             frappe.throw("Only two documents allowed in a month")
     def on_submit(self):
-        if self.out:
-            frappe.db.set_value("Attendance",{"name":self.attendance},'early_exit',1)
-            frappe.db.set_value("Attendance",{"name":self.attendance},'early_exit_application',self.name)
+        if not attendance_sync_allowed(self):
+            return
+        att_name = self.attendance or frappe.db.exists("Attendance", {
+            "employee": self.employee,
+            "attendance_date": self.permission_date,
+            "docstatus": ["!=", 2],
+        })
+        if att_name:
+            frappe.db.set_value("Attendance", att_name, 'early_exit', 1)
+            frappe.db.set_value("Attendance", att_name, 'early_exit_application', self.name)
+        enqueue_attendance_resync(self.employee, self.permission_date, self.permission_date)
     def on_cancel(self):
-        if self.out:
-            frappe.db.set_value("Attendance",{"name":self.attendance},'early_exit',0)
-            frappe.db.set_value("Attendance",{"name":self.attendance},'early_exit_application','')
+        att_name = self.attendance or frappe.db.exists("Attendance", {
+            "employee": self.employee,
+            "attendance_date": self.permission_date,
+            "docstatus": ["!=", 2],
+        })
+        if att_name:
+            frappe.db.set_value("Attendance", att_name, 'early_exit', 0)
+            frappe.db.set_value("Attendance", att_name, 'early_exit_hours', "00:00:00")
+            frappe.db.set_value("Attendance", att_name, 'early_exit_application', '')
+        enqueue_attendance_resync(self.employee, self.permission_date, self.permission_date)
 @frappe.whitelist()
 def late_time_difference(corrected_out_time,out_time_value):
     value = time_diff(corrected_out_time,out_time_value)
@@ -111,6 +127,8 @@ def early(doc, method):
         filters={
             "employee": doc.employee,
             "permission_date": doc.attendance_date,
+            "docstatus": 1,
+            "workflow_state": "Approved",
         },
         fields=["name", "out_time"]
     )

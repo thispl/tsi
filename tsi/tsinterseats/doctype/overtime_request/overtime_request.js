@@ -2,6 +2,18 @@
 // For license information, please see license.txt
 
 frappe.ui.form.on('Overtime Request', {
+	onload(frm) {
+		// Clear dates prefilled from list filters / route options so stale
+		// dates are never carried into a new application
+		if (frm.is_new() && frappe.route_options) {
+			['ot_date', 'od_date', 'payroll_date'].forEach((fieldname) => {
+				if (fieldname in frappe.route_options) {
+					frm.set_value(fieldname, null);
+					delete frappe.route_options[fieldname];
+				}
+			});
+		}
+	},
 	// refresh: function(frm) {
 
 	// }

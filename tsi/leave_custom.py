@@ -154,6 +154,8 @@ def check_earn_lve(to_date):
 
 @frappe.whitelist()
 def check_earn_leave(frm_date):
+    if frappe.session.user == 'Administrator' or "HR User" in frappe.get_roles():
+        return
     date = add_days(frm_date,-15)
     if not today() <= date:
         frappe.throw("Earned leave must be applied before 15 days of the leave date")

@@ -2,6 +2,14 @@
 // For license information, please see license.txt
 
 frappe.ui.form.on('Miss Punch Application', {
+	onload(frm) {
+		// Clear date prefilled from list filters / route options so a stale
+		// date is never carried into a new application
+		if (frm.is_new() && frappe.route_options && 'date' in frappe.route_options) {
+			frm.set_value('date', null);
+			delete frappe.route_options.date;
+		}
+	},
 	date:function(frm) {
 		if (frm.doc.__islocal){
 			frappe.call({

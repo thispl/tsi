@@ -7,7 +7,7 @@ import pdfkit
 from frappe.utils import getdate
 from datetime import date
 from frappe.utils.data import get_datetime
-from tsi.mark_attendance import att_shift_status_with_employee
+from tsi.mark_attendance import att_shift_status_with_employee, duration_to_time, _duration_to_timedelta
 from frappe import throw,_
 from frappe.utils import (
     add_days,
@@ -50,6 +50,8 @@ import re
 def update_att(doc,method):
     # attendance will be updated every time when checkin is updated
     print("HI")
+    if doc.attendance and frappe.db.get_value("Attendance", doc.attendance, "manually_corrected"):
+        return
     if doc.attendance != '' and doc.log_type == "IN":
         print("HI")
         if frappe.db.exists("Attendance",{'name':doc.attendance}):
@@ -112,7 +114,7 @@ def update_att(doc,method):
                     print("HI")
                     extra_hours_float = wh -  shift_tot 
                     extra_hours = time_in_standard_format_timedelta - shift_hours
-                    time_diff = datetime.strptime(str(extra_hours), '%H:%M:%S').time()
+                    time_diff = duration_to_time(extra_hours)
                     frappe.db.set_value('Attendance',att.name,'extra_hours',extra_hours_float)
                     frappe.db.set_value('Attendance',att.name,'total_extra_hours',time_diff)
                     if time_diff.hour >= 1 :
@@ -125,9 +127,7 @@ def update_att(doc,method):
                             ot_hours = time(0,0,0)
                         else:
                             ot_hours = time(time_diff.hour,30,0)
-                    ftr = [3600,60,1]
-                    hr = sum([a*b for a,b in zip(ftr, map(int,str(ot_hours).split(':')))])
-                    ot_hr = round(hr/3600,1)
+                    ot_hr = round(_duration_to_timedelta(ot_hours).total_seconds()/3600,1)
                     frappe.db.set_value('Attendance',att.name,'total_overtime_hours',ot_hours)
                     frappe.db.set_value('Attendance',att.name,'overtime_hours',ot_hr)
                 else:
@@ -139,7 +139,7 @@ def update_att(doc,method):
                 print("HII")
                 extra_hours_float = wh  
                 extra_hours = time_in_standard_format_timedelta 
-                time_diff = datetime.strptime(str(extra_hours), '%H:%M:%S').time()
+                time_diff = duration_to_time(extra_hours)
                 print(att.name)
                 print(extra_hours)
                 frappe.db.set_value('Attendance',att.name,'extra_hours',extra_hours_float)
@@ -154,9 +154,7 @@ def update_att(doc,method):
                         ot_hours = time(0,0,0)
                     else:
                         ot_hours = time(time_diff.hour,30,0)
-                ftr = [3600,60,1]
-                hr = sum([a*b for a,b in zip(ftr, map(int,str(ot_hours).split(':')))])
-                ot_hr = round(hr/3600,1)
+                ot_hr = round(_duration_to_timedelta(ot_hours).total_seconds()/3600,1)
                 frappe.db.set_value('Attendance',att.name,'total_overtime_hours',ot_hours)
                 frappe.db.set_value('Attendance',att.name,'overtime_hours',ot_hr)
         else:

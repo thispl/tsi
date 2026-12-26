@@ -168,6 +168,11 @@ def mark_attendance_from_checkin(employee,time,log_type):
             else:
                 att = frappe.get_doc("Attendance",att)
                 if att.docstatus != 2:
+                    if att.get('manually_corrected'):
+                        for c in checkins:
+                            frappe.db.set_value('Employee Checkin',c.name,'skip_auto_attendance','1')
+                            frappe.db.set_value("Employee Checkin",c.name, "attendance", att.name)
+                        return att
                     att.employee = employee
                     att.attendance_date = att_date
                     att.status = 'Absent'
@@ -221,6 +226,11 @@ def mark_attendance_from_checkin(employee,time,log_type):
             if att:
                 att = frappe.get_doc("Attendance",att)
                 if att.docstatus != 2:
+                    if att.get('manually_corrected'):
+                        for c in checkins:
+                            frappe.db.set_value('Employee Checkin',c.name,'skip_auto_attendance','1')
+                            frappe.db.set_value("Employee Checkin",c.name, "attendance", att.name)
+                        return att
                     if not att.shift:
                         if len(checkins) > 0:
                             att.shift = get_actual_shift(get_time(checkins[-1].time),employee)
@@ -290,6 +300,11 @@ def mark_attendance_from_checkin(employee,time,log_type):
             if att:
                 att = frappe.get_doc("Attendance",att)
                 if att.docstatus != 2:
+                    if att.get('manually_corrected'):
+                        for c in checkins:
+                            frappe.db.set_value('Employee Checkin',c.name,'skip_auto_attendance','1')
+                            frappe.db.set_value("Employee Checkin",c.name, "attendance", att.name)
+                        return att
                     if att.shift=='':
                         if len(checkins) > 0:
                             att.shift = get_actual_shift(get_time(checkins[-1].time),employee)
@@ -374,7 +389,7 @@ def mark_attendance_from_checkin(employee,time,log_type):
                         frappe.db.set_value('Employee Checkin',c.name,'skip_auto_attendance','1')
                         frappe.db.set_value("Employee Checkin",c.name, "attendance", att.name)
                 else:
-                    att.shift = get_actual_shift(get_time(checkins[-1].time))
+                    att.shift = get_actual_shift(get_time(checkins[-1].time),employee)
                     att.out_time = checkins[-1].time
                     frappe.db.set_value('Employee Checkin',checkins[-1].name,'skip_auto_attendance','1')
                     frappe.db.set_value("Employee Checkin",checkins[-1].name, "attendance", att.name)
@@ -384,6 +399,10 @@ def mark_attendance_from_checkin(employee,time,log_type):
 @frappe.whitelist()
 def get_actual_shift(get_shift_time,employee):
     # method to get the shift based on their in and out time
+    if employee:
+        default_shift = frappe.db.get_value("Employee", employee, "default_shift")
+        if default_shift:
+            return default_shift
     from datetime import datetime
     from datetime import date, timedelta,time
     shift1 = frappe.db.get_value('Shift Type',{'name':'I'},['checkout_start_time','checkout_end_time'])
@@ -439,6 +458,42 @@ def time_diff_in_timedelta(in_time, out_time):
     if out_time and in_time :
         return out_time - in_time
 
+def _duration_to_timedelta(value):
+    # Normalizes a duration-like value (timedelta, time, datetime, or a
+    # 'HH:MM:SS' / 'N day(s), HH:MM:SS' string) to a timedelta.
+    if isinstance(value, timedelta):
+        return value
+    if isinstance(value, (int, float)):
+        return timedelta(seconds=value)
+    if isinstance(value, datetime):
+        return timedelta(hours=value.hour, minutes=value.minute, seconds=value.second)
+    if isinstance(value, time):
+        return timedelta(hours=value.hour, minutes=value.minute, seconds=value.second)
+    s = str(value).strip()
+    if 'day' in s:
+        day_part, _, time_part = s.partition(',')
+        days = int(day_part.split()[0])
+        hours, minutes, seconds = [int(float(p)) for p in time_part.strip().split(':')]
+        return timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
+    parts = [int(float(p)) for p in s.split(':')]
+    minutes = parts[1] if len(parts) > 1 else 0
+    seconds = parts[2] if len(parts) > 2 else 0
+    return timedelta(hours=parts[0], minutes=minutes, seconds=seconds)
+
+def duration_to_time(value):
+    # Converts a duration-like value to a time object. Durations of 24h or more
+    # (or negative durations) wrap around, matching the hour/minute/second
+    # components the old strptime('%H:%M:%S') parsing used to extract.
+    total_seconds = int(_duration_to_timedelta(value).total_seconds()) % 86400
+    return time(total_seconds // 3600, (total_seconds % 3600) // 60, total_seconds % 60)
+
+def timedelta_to_hhmmss(value):
+    # Formats a duration-like value as 'HH:MM:SS' where hours may exceed 24.
+    total_seconds = int(_duration_to_timedelta(value).total_seconds())
+    sign = '-' if total_seconds < 0 else ''
+    total_seconds = abs(total_seconds)
+    return '%s%02d:%02d:%02d' % (sign, total_seconds // 3600, (total_seconds % 3600) // 60, total_seconds % 60)
+
 @frappe.whitelist()
 def mark_absent(from_date,to_date):
         # for non holiday when attendance is not created from mark_attendance_from_checkin method, then it will be marked as absent 
@@ -466,7 +521,7 @@ def mark_absent(from_date,to_date):
 
 def mark_wh_ot(from_date,to_date):
     # method to mark the attendance status
-    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=','2')},['name','shift','in_time','out_time','employee','on_duty_application','employee_name','department','designation','attendance_date','session_from_time','session_to_time','attendance_regularize'])
+    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=','2'),'manually_corrected':('!=','1')},['name','shift','in_time','out_time','employee','on_duty_application','employee_name','department','designation','attendance_date','session_from_time','session_to_time','attendance_regularize'])
     od_wh=0.0
     for att in attendance:
         if (att.in_time or (att.session_from_time and att.on_duty_application)) and (att.out_time or (att.session_to_time and att.on_duty_application)) and att.shift:
@@ -531,9 +586,9 @@ def mark_wh_ot(from_date,to_date):
             wh = float(att_wh) + float(tot_lyet)
             if wh > 0 :
                 
+                time_in_standard_format = time_diff_in_timedelta(in_time,out_time)
                 if wh < 24.0:
-                    time_in_standard_format = time_diff_in_timedelta(in_time,out_time)
-                    frappe.db.set_value('Attendance', att.name, 'total_working_hours', str(time_in_standard_format))
+                    frappe.db.set_value('Attendance', att.name, 'total_working_hours', timedelta_to_hhmmss(time_in_standard_format))
                     frappe.db.set_value('Attendance', att.name, 'working_hours', wh)
                 else:
                     wh = 24.0
@@ -586,11 +641,8 @@ def mark_wh_ot(from_date,to_date):
                         ot_hours2 = "00:00:00"
                         if datetime.combine(datetime.strptime(str(att.attendance_date),'%Y-%m-%d').date(),datetime.strptime(str(shift_st),'%H:%M:%S').time()) > in_time :
                             extra_hours1 = datetime.combine(datetime.strptime(str(att.attendance_date),'%Y-%m-%d').date(),datetime.strptime(str(shift_st),'%H:%M:%S').time()) - in_time
-                            duration = datetime.strptime(str(extra_hours1), "%H:%M:%S")
-                            total_seconds = (duration.hour * 3600 + duration.minute * 60 + duration.second)/3600
-                            rounded_number1 = round(total_seconds, 3)
-                            time_diff = datetime.strptime(str(extra_hours1), '%H:%M:%S').time()
-                            ot_hours1 = time_diff
+                            rounded_number1 = round(_duration_to_timedelta(extra_hours1).total_seconds()/3600, 3)
+                            ot_hours1 = duration_to_time(extra_hours1)
 
                         # shift end ot
                         shift_end_time = datetime.strptime(str(shift_et),'%H:%M:%S').time()
@@ -608,12 +660,8 @@ def mark_wh_ot(from_date,to_date):
                             extra_hours2 = timedelta(0)
                             days = 0
                         if days == 1 :
-                            duration = datetime.strptime(str(extra_hours2), "%H:%M:%S")
-                            # total_seconds = (duration.hour * 3600 + duration.minute * 60 + duration.second)/3600
-                            total_seconds = extra_hours2.total_seconds() / 3600
-                            rounded_number2 = round(total_seconds, 3)
-                            time_diff = datetime.strptime(str(extra_hours2), '%H:%M:%S').time()
-                            ot_hours2 = time_diff
+                            rounded_number2 = round(extra_hours2.total_seconds() / 3600, 3)
+                            ot_hours2 = duration_to_time(extra_hours2)
                             
                         else:
                             rounded_number2 = 0
@@ -621,18 +669,14 @@ def mark_wh_ot(from_date,to_date):
                             extra_hours2 = "00:00:00"
                             ot_hours2 = "00:00:00"
                         if ot_hours1 and ot_hours2:
-                            time_delta1 = datetime.strptime(str(extra_hours1), '%H:%M:%S')
-                            time_delta2 = datetime.strptime(str(extra_hours2), '%H:%M:%S')
-                            delta1 = timedelta(hours=time_delta1.hour, minutes=time_delta1.minute, seconds=time_delta1.second)
-                            delta2 = timedelta(hours=time_delta2.hour, minutes=time_delta2.minute, seconds=time_delta2.second)
+                            delta1 = _duration_to_timedelta(extra_hours1)
+                            delta2 = _duration_to_timedelta(extra_hours2)
 
                             time_diff = delta1 + delta2
                             if datetime.combine(datetime.strptime(str(att.attendance_date),'%Y-%m-%d').date(),datetime.strptime(str(shift_st),'%H:%M:%S').time()) > in_time:
                                 extra_hours11 = datetime.combine(datetime.strptime(str(att.attendance_date),'%Y-%m-%d').date(),datetime.strptime(str(shift_st),'%H:%M:%S').time()) - in_time
-                                duration1 = datetime.strptime(str(extra_hours11), "%H:%M:%S")
-                                total_seconds1 = (duration1.hour * 3600 + duration1.minute * 60 + duration1.second)/3600
-                                rounded_number11 = round(total_seconds1, 3)
-                                time_diff1 = datetime.strptime(str(extra_hours11), '%H:%M:%S').time()
+                                rounded_number11 = round(_duration_to_timedelta(extra_hours11).total_seconds()/3600, 3)
+                                time_diff1 = duration_to_time(extra_hours11)
                             else:
                                 time_diff1 = time(0, 0, 0)
                             att_out_time = out_time.time()
@@ -659,19 +703,17 @@ def mark_wh_ot(from_date,to_date):
                                             if datetime.combine(datetime.strptime(str(att.attendance_date),'%Y-%m-%d').date(),datetime.strptime(str(shift_et),'%H:%M:%S').time()) < shift_break_time_to:
                                                 time_diff = time_diff - timedelta(minutes=30)
                             if time_diff >= timedelta(hours=1)  :
-                                if (time_diff.seconds//60)%60 <=29:
+                                if (int(time_diff.total_seconds())//60)%60 <=29:
                                     
-                                    ot_hours = timedelta(hours=(time_diff.seconds // 3600),minutes=0,seconds=0)
+                                    ot_hours = timedelta(hours=(int(time_diff.total_seconds()) // 3600),minutes=0,seconds=0)
                                 else:
-                                    ot_hours = timedelta(hours=(time_diff.seconds // 3600),minutes=30,seconds=0)
+                                    ot_hours = timedelta(hours=(int(time_diff.total_seconds()) // 3600),minutes=30,seconds=0)
                             elif time_diff < timedelta(hours=1) :
-                                if (time_diff.seconds//60)%60 <= 29:
+                                if (int(time_diff.total_seconds())//60)%60 <= 29:
                                     ot_hours = "00:00:00"
                                 else:
                                     ot_hours = "00:30:00"
-                            ftr = [3600,60,1]
-                            hr = sum([a*b for a,b in zip(ftr, map(int,str(ot_hours).split(':')))])
-                            ot_hr = round(hr/3600,1)
+                            ot_hr = round(_duration_to_timedelta(ot_hours).total_seconds()/3600,1)
                         frappe.db.set_value('Attendance',att.name,'extra_hours',rounded_number1 + rounded_number2)
                         frappe.db.set_value('Attendance',att.name,'total_extra_hours',time_adding_frm_datetime(extra_hours1,extra_hours2))
                         
@@ -682,15 +724,13 @@ def mark_wh_ot(from_date,to_date):
                 else:
                     if datetime.combine(datetime.strptime(str(att.attendance_date),'%Y-%m-%d').date(),datetime.strptime(str(shift_st),'%H:%M:%S').time()) > in_time:
                         extra_hours11 = datetime.combine(datetime.strptime(str(att.attendance_date),'%Y-%m-%d').date(),datetime.strptime(str(shift_st),'%H:%M:%S').time()) - in_time
-                        duration1 = datetime.strptime(str(extra_hours11), "%H:%M:%S")
-                        total_seconds1 = (duration1.hour * 3600 + duration1.minute * 60 + duration1.second)/3600
-                        rounded_number11 = round(total_seconds1, 3)
-                        time_diff1 = datetime.strptime(str(extra_hours11), '%H:%M:%S').time()
+                        rounded_number11 = round(_duration_to_timedelta(extra_hours11).total_seconds()/3600, 3)
+                        time_diff1 = duration_to_time(extra_hours11)
                     else:
                         time_diff1 = time(0, 0, 0)
                     att_out_time = out_time.time()
 
-                    time_diff = datetime.strptime(str(time_in_standard_format), '%H:%M:%S').time()
+                    time_diff = duration_to_time(time_in_standard_format)
                     shift_break_time = frappe.get_doc("Shift Type", {'name': att.shift})
                     if shift_break_time.break_time:
                         for s in shift_break_time.break_time:
@@ -727,11 +767,9 @@ def mark_wh_ot(from_date,to_date):
                             ot_hours = time(0,0,0)
                         else:
                             ot_hours = time(time_diff.hour,30,0)
-                    ftr = [3600,60,1]
-                    hr = sum([a*b for a,b in zip(ftr, map(int,str(ot_hours).split(':')))])
-                    ot_hr = round(hr/3600,1)
+                    ot_hr = round(_duration_to_timedelta(ot_hours).total_seconds()/3600,1)
                     frappe.db.set_value('Attendance',att.name,'extra_hours',wh)
-                    frappe.db.set_value('Attendance',att.name,'total_extra_hours',str(time_in_standard_format))
+                    frappe.db.set_value('Attendance',att.name,'total_extra_hours',timedelta_to_hhmmss(time_in_standard_format))
             else:
                 frappe.db.set_value('Attendance',att.name,'total_working_hours',"00:00:00")
                 frappe.db.set_value('Attendance',att.name,'working_hours',"0.0")
@@ -809,8 +847,10 @@ def mark_wh_ot(from_date,to_date):
                 ot_hours = ot.total_seconds() / 3600 if ot else 0
                 frappe.db.set_value('Attendance',{'name':att.name},'total_overtime_hours',ot)
                 frappe.db.set_value('Attendance',{'name':att.name},'overtime_hours',ot_hours)
-                
-        
+
+    cancel_stale_ot_requests(from_date, to_date)
+
+
 def time_adding(ot_hours1, ot_hours2):
     if isinstance(ot_hours1, time):
         ot_hours1 = ot_hours1.strftime("%H:%M:%S")
@@ -833,20 +873,40 @@ def time_adding_frm_datetime(extra_hours1,extra_hours2):
     if isinstance(extra_hours1, (int, float)) and isinstance(extra_hours2, (int, float)):
         total_extra_hours = extra_hours1 + extra_hours2
         return total_extra_hours
-    elif isinstance(extra_hours1, timedelta) and isinstance(extra_hours2, timedelta):
-        total_extra_timedelta = extra_hours1 + extra_hours2
-        total_extra_hours_in_hours = total_extra_timedelta.total_seconds() / 3600
-        return total_extra_hours_in_hours
-    elif hasattr(extra_hours1, 'total_seconds') and hasattr(extra_hours2, 'total_seconds'):
-        total_extra_timedelta = extra_hours1 + extra_hours2
-        total_extra_hours_in_hours = total_extra_timedelta.total_seconds() / 3600
-        return total_extra_hours_in_hours
-    
+    extra_hours1 = extra_hours1 or 0
+    extra_hours2 = extra_hours2 or 0
+    total_extra_timedelta = _duration_to_timedelta(extra_hours1) + _duration_to_timedelta(extra_hours2)
+    total_extra_hours_in_hours = total_extra_timedelta.total_seconds() / 3600
+    return total_extra_hours_in_hours
+
+def cancel_stale_ot_requests(from_date, to_date, employee=None):
+    # Cancel draft auto-created Overtime Requests whose attendance now
+    # recalculates to zero overtime, so stale drafts do not linger.
+    employee_filter = "AND r.employee = %(employee)s" if employee else ""
+    stale = frappe.db.sql("""
+        SELECT r.name, r.attendance
+        FROM `tabOvertime Request` r
+        JOIN `tabAttendance` a ON a.name = r.attendance
+        WHERE r.docstatus = 0 AND r.ot_from_od = 0
+        AND r.ot_date BETWEEN %(from_date)s AND %(to_date)s
+        AND a.overtime_hours = 0
+        AND IFNULL(a.manually_corrected, 0) != 1
+        %s
+    """ % employee_filter,
+        {'from_date': from_date, 'to_date': to_date, 'employee': employee},
+        as_dict=True)
+    for r in stale:
+        frappe.db.set_value('Overtime Request', r.name, 'docstatus', 2)
+        if r.attendance:
+            frappe.db.set_value('Attendance', r.attendance, 'overtime_request', '')
+    frappe.db.commit()
+
 def mark_cc(from_date, to_date):
     # method to create the canteen coupons based on the in_time and out_time of the employees
     attendance = frappe.db.get_all('Attendance', {
         'attendance_date': ('between', (from_date, to_date)),
-        'docstatus': ('!=', '2')
+        'docstatus': ('!=', '2'),
+        'manually_corrected': ('!=', '1')
     }, ['name', 'shift', 'in_time', 'out_time', 'employee', 'on_duty_application', 'employee_name', 'department', 'designation', 'attendance_date', 'status'])
 
     for att in attendance:
@@ -956,7 +1016,7 @@ def mark_cc(from_date, to_date):
             frappe.db.commit()
 def att_shift_status(from_date,to_date):
     # method to mark the shift status in attendance based on the status and existing applications
-    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=','2')},['*'])  
+    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=','2'),'manually_corrected':('!=','1')},['*'])  
     for att in attendance:
         ss=''
         status = status_map.get(att.status, "")
@@ -1379,13 +1439,13 @@ def mark_absent_with_employee(from_date,to_date,employee):
 #                                             if datetime.combine(datetime.strptime(str(att.attendance_date),'%Y-%m-%d').date(),datetime.strptime(str(shift_et),'%H:%M:%S').time()) < shift_break_time_to:
 #                                                 time_diff = time_diff - timedelta(minutes=30)
 #                             if time_diff >= timedelta(hours=1)  :
-#                                 if (time_diff.seconds//60)%60 <=29:
+#                                 if (int(time_diff.total_seconds())//60)%60 <=29:
                                     
-#                                     ot_hours = timedelta(hours=(time_diff.seconds // 3600),minutes=0,seconds=0)
+#                                     ot_hours = timedelta(hours=(int(time_diff.total_seconds()) // 3600),minutes=0,seconds=0)
 #                                 else:
-#                                     ot_hours = timedelta(hours=(time_diff.seconds // 3600),minutes=30,seconds=0)
+#                                     ot_hours = timedelta(hours=(int(time_diff.total_seconds()) // 3600),minutes=30,seconds=0)
 #                             elif time_diff < timedelta(hours=1) :
-#                                 if (time_diff.seconds//60)%60 <= 29:
+#                                 if (int(time_diff.total_seconds())//60)%60 <= 29:
 #                                     ot_hours = "00:00:00"
 #                                 else:
 #                                     ot_hours = "00:30:00"
@@ -1410,7 +1470,7 @@ def mark_absent_with_employee(from_date,to_date,employee):
 #                         time_diff1 = time(0, 0, 0)
 #                     att_out_time = out_time.time()
 
-#                     time_diff = datetime.strptime(str(time_in_standard_format), '%H:%M:%S').time()
+#                     time_diff = duration_to_time(time_in_standard_format)
 #                     shift_break_time = frappe.get_doc("Shift Type", {'name': att.shift})
 #                     if shift_break_time.break_time:
 #                         for s in shift_break_time.break_time:
@@ -1451,7 +1511,7 @@ def mark_absent_with_employee(from_date,to_date,employee):
 #                     hr = sum([a*b for a,b in zip(ftr, map(int,str(ot_hours).split(':')))])
 #                     ot_hr = round(hr/3600,1)
 #                     frappe.db.set_value('Attendance',att.name,'extra_hours',wh)
-#                     frappe.db.set_value('Attendance',att.name,'total_extra_hours',str(time_in_standard_format))
+#                     frappe.db.set_value('Attendance',att.name,'total_extra_hours',timedelta_to_hhmmss(time_in_standard_format))
 #             else:
 #                 frappe.db.set_value('Attendance',att.name,'total_working_hours',"00:00:00")
 #                 frappe.db.set_value('Attendance',att.name,'working_hours',"0.0")
@@ -1472,7 +1532,7 @@ def mark_absent_with_employee(from_date,to_date,employee):
             
 def mark_wh_ot_with_employee(from_date, to_date, employee):
 
-    attendance = frappe.db.get_all( 'Attendance',{ 'attendance_date': ('between', (from_date, to_date)), 'docstatus': ('!=', '2'), 'employee': employee},
+    attendance = frappe.db.get_all( 'Attendance',{ 'attendance_date': ('between', (from_date, to_date)), 'docstatus': ('!=', '2'), 'employee': employee, 'manually_corrected': ('!=', '1')},
         ['name','shift','in_time','out_time','employee','on_duty_application','employee_name','department','designation','attendance_date','session_from_time','session_to_time','attendance_regularize',  'miss_punch_marked','leave_application'])
     od_wh = 0.0
     for att in attendance:
@@ -1634,7 +1694,8 @@ def mark_cc_with_employee(from_date, to_date, employee):
         'Attendance',
         {'attendance_date': ('between', (from_date, to_date)),
          'docstatus': ('!=', '2'),
-         'employee': employee},
+         'employee': employee,
+         'manually_corrected': ('!=', '1')},
         ['name', 'shift', 'in_time', 'out_time', 'employee', 'on_duty_application', 'employee_name', 'department',
          'designation', 'attendance_date', 'status', 'session_from_time', 'session_to_time']
     )
@@ -1827,7 +1888,7 @@ def mark_cc_with_employee(from_date, to_date, employee):
                         frappe.db.commit()
 def att_shift_status_with_employee(from_date,to_date,employee):
     # method to mark the shift status based on the attendance status and applications
-    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=','2'),'employee':employee},['*'])  
+    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=','2'),'employee':employee,'manually_corrected':('!=','1')},['*'])  
     for att in attendance:
         status = status_map.get(att.status, "")
         leave = status_map.get(att.leave_type, "")
@@ -1887,6 +1948,8 @@ def att_shift_status_with_employee(from_date,to_date,employee):
 
 @frappe.whitelist()
 def update_att(doc,method):
+    if doc.get('manually_corrected'):
+        return
     if doc.leave_application != "":
         if doc.status == "On Leave":
             leave = status_map.get(doc.leave_type, "")
@@ -1921,7 +1984,7 @@ def update_att(doc,method):
 
 def mark_late_early_with_employee(employee,from_date,to_date):
     # method to mark late entry and early exit 
-    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'employee':employee},['*'])
+    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'employee':employee,'manually_corrected':('!=','1')},['*'])
     for att in attendance:
         hh = check_holiday(att.attendance_date, att.employee)
         if not hh or hh=='NPD':
@@ -1984,7 +2047,7 @@ def mark_late_early_with_employee(employee,from_date,to_date):
 
 def mark_late_early(from_date,to_date):
     # method to mark late entry and early exit 
-    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=',2)},['*'])
+    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=',2),'manually_corrected':('!=',1)},['*'])
     for att in attendance:
         hh = check_holiday(att.attendance_date, att.employee)
         if not hh or hh=='NPD':
@@ -2043,7 +2106,7 @@ def mark_late_early(from_date,to_date):
 
 @frappe.whitelist()
 def mark_wh_ot_on_update(doc,method):
-    attendance = frappe.db.get_all('Attendance',{'name':doc.name},['*'])
+    attendance = frappe.db.get_all('Attendance',{'name':doc.name,'manually_corrected':('!=','1')},['*'])
     od_wh=0.0
     for att in attendance:
         # print(att.name)
@@ -2080,9 +2143,9 @@ def mark_wh_ot_on_update(doc,method):
             tot_lyet = tot/60
             wh = float(att_wh) + float(tot_lyet)
             if wh > 0 :
+                time_in_standard_format = time_diff_in_timedelta(in_time,out_time)
                 if wh < 24.0:
-                    time_in_standard_format = time_diff_in_timedelta(in_time,out_time)
-                    frappe.db.set_value('Attendance', att.name, 'total_working_hours', str(time_in_standard_format))
+                    frappe.db.set_value('Attendance', att.name, 'total_working_hours', timedelta_to_hhmmss(time_in_standard_format))
                     frappe.db.set_value('Attendance', att.name, 'working_hours', wh)
                 else:
                     wh = 24.0
@@ -2130,11 +2193,8 @@ def mark_wh_ot_on_update(doc,method):
                           # shift_start_datetime = datetime.combine(datetime.strptime(str(att.attendance_date),'%Y-%m-%d').date(),datetime.strptime(str(shift_st),'%H:%M:%S').time())
                         if datetime.combine(datetime.strptime(str(att.attendance_date),'%Y-%m-%d').date(),datetime.strptime(str(shift_st),'%H:%M:%S').time()) > in_time :
                             extra_hours1 = datetime.combine(datetime.strptime(str(att.attendance_date),'%Y-%m-%d').date(),datetime.strptime(str(shift_st),'%H:%M:%S').time()) - in_time
-                            duration = datetime.strptime(str(extra_hours1), "%H:%M:%S")
-                            total_seconds = (duration.hour * 3600 + duration.minute * 60 + duration.second)/3600
-                            rounded_number1 = round(total_seconds, 3)
-                            time_diff = datetime.strptime(str(extra_hours1), '%H:%M:%S').time()
-                            ot_hours1 = time_diff
+                            rounded_number1 = round(_duration_to_timedelta(extra_hours1).total_seconds()/3600, 3)
+                            ot_hours1 = duration_to_time(extra_hours1)
                             
                         # shift end ot
                         shift_end_time = datetime.strptime(str(shift_et),'%H:%M:%S').time()
@@ -2152,29 +2212,22 @@ def mark_wh_ot_on_update(doc,method):
                             extra_hours2 = "00:00:00"
                             days = 0
                         if days == 1 :
-                            duration = datetime.strptime(str(extra_hours2), "%H:%M:%S")
-                            total_seconds = (duration.hour * 3600 + duration.minute * 60 + duration.second)/3600
-                            rounded_number2 = round(total_seconds, 3)
-                            time_diff = datetime.strptime(str(extra_hours2), '%H:%M:%S').time()
-                            ot_hours2 = time_diff
+                            rounded_number2 = round(extra_hours2.total_seconds() / 3600, 3)
+                            ot_hours2 = duration_to_time(extra_hours2)
                         else:
                             rounded_number2 = 0
                             ot_hr2 = 0
                             extra_hours2 = "00:00:00"
                             ot_hours2 = "00:00:00"	
                         if ot_hours1 and ot_hours2:
-                            time_delta1 = datetime.strptime(str(extra_hours1), '%H:%M:%S')
-                            time_delta2 = datetime.strptime(str(extra_hours2), '%H:%M:%S')
-                            delta1 = timedelta(hours=time_delta1.hour, minutes=time_delta1.minute, seconds=time_delta1.second)
-                            delta2 = timedelta(hours=time_delta2.hour, minutes=time_delta2.minute, seconds=time_delta2.second)
+                            delta1 = _duration_to_timedelta(extra_hours1)
+                            delta2 = _duration_to_timedelta(extra_hours2)
 
                             time_diff = delta1 + delta2
                             if datetime.combine(datetime.strptime(str(att.attendance_date),'%Y-%m-%d').date(),datetime.strptime(str(shift_st),'%H:%M:%S').time()) > in_time:
                                 extra_hours11 = datetime.combine(datetime.strptime(str(att.attendance_date),'%Y-%m-%d').date(),datetime.strptime(str(shift_st),'%H:%M:%S').time()) - in_time
-                                duration1 = datetime.strptime(str(extra_hours11), "%H:%M:%S")
-                                total_seconds1 = (duration1.hour * 3600 + duration1.minute * 60 + duration1.second)/3600
-                                rounded_number11 = round(total_seconds1, 3)
-                                time_diff1 = datetime.strptime(str(extra_hours11), '%H:%M:%S').time()
+                                rounded_number11 = round(_duration_to_timedelta(extra_hours11).total_seconds()/3600, 3)
+                                time_diff1 = duration_to_time(extra_hours11)
                             else:
                                 time_diff1 = time(0, 0, 0)
                             att_out_time = out_time.time()
@@ -2201,19 +2254,17 @@ def mark_wh_ot_on_update(doc,method):
                                             if datetime.combine(datetime.strptime(str(att.attendance_date),'%Y-%m-%d').date(),datetime.strptime(str(shift_et),'%H:%M:%S').time()) < shift_break_time_to:
                                                 time_diff = time_diff - timedelta(minutes=30)
                             if time_diff >= timedelta(hours=1)  :
-                                if (time_diff.seconds//60)%60 <=29:
+                                if (int(time_diff.total_seconds())//60)%60 <=29:
 
-                                    ot_hours = timedelta(hours=(time_diff.seconds // 3600),minutes=0,seconds=0)
+                                    ot_hours = timedelta(hours=(int(time_diff.total_seconds()) // 3600),minutes=0,seconds=0)
                                 else:
-                                    ot_hours = timedelta(hours=(time_diff.seconds // 3600),minutes=30,seconds=0)
+                                    ot_hours = timedelta(hours=(int(time_diff.total_seconds()) // 3600),minutes=30,seconds=0)
                             elif time_diff < timedelta(hours=1) :
-                                if (time_diff.seconds//60)%60 <=29:
+                                if (int(time_diff.total_seconds())//60)%60 <=29:
                                     ot_hours = "00:00:00"
                                 else:
                                     ot_hours = "00:30:00"
-                            ftr = [3600,60,1]
-                            hr = sum([a*b for a,b in zip(ftr, map(int,str(ot_hours).split(':')))])
-                            ot_hr = round(hr/3600,1)
+                            ot_hr = round(_duration_to_timedelta(ot_hours).total_seconds()/3600,1)
 
                         frappe.db.set_value('Attendance',att.name,'extra_hours',rounded_number1 + rounded_number2)
                         frappe.db.set_value('Attendance',att.name,'total_extra_hours',time_adding_frm_datetime(extra_hours1,extra_hours2))
@@ -2225,15 +2276,13 @@ def mark_wh_ot_on_update(doc,method):
                 else:
                     if datetime.combine(datetime.strptime(str(att.attendance_date),'%Y-%m-%d').date(),datetime.strptime(str(shift_st),'%H:%M:%S').time()) > in_time:
                         extra_hours11 = datetime.combine(datetime.strptime(str(att.attendance_date),'%Y-%m-%d').date(),datetime.strptime(str(shift_st),'%H:%M:%S').time()) - in_time
-                        duration1 = datetime.strptime(str(extra_hours11), "%H:%M:%S")
-                        total_seconds1 = (duration1.hour * 3600 + duration1.minute * 60 + duration1.second)/3600
-                        rounded_number11 = round(total_seconds1, 3)
-                        time_diff1 = datetime.strptime(str(extra_hours11), '%H:%M:%S').time()
+                        rounded_number11 = round(_duration_to_timedelta(extra_hours11).total_seconds()/3600, 3)
+                        time_diff1 = duration_to_time(extra_hours11)
                     else:
                         time_diff1 = time(0, 0, 0)
                     att_out_time = out_time.time()
 
-                    time_diff = datetime.strptime(str(time_in_standard_format), '%H:%M:%S').time()
+                    time_diff = duration_to_time(time_in_standard_format)
                     shift_break_time = frappe.get_doc("Shift Type", {'name': att.shift})
                     if shift_break_time.break_time:
                         for s in shift_break_time.break_time:
@@ -2271,13 +2320,11 @@ def mark_wh_ot_on_update(doc,method):
                         else:
                             ot_hours = time(time_diff.hour,30,0)
                     
-                    ftr = [3600,60,1]
-                    hr = sum([a*b for a,b in zip(ftr, map(int,str(ot_hours).split(':')))])
-                    ot_hr = round(hr/3600,1)
+                    ot_hr = round(_duration_to_timedelta(ot_hours).total_seconds()/3600,1)
                     ot_hr1=0
                     ot_hr2=0
                     frappe.db.set_value('Attendance',att.name,'extra_hours',wh)
-                    frappe.db.set_value('Attendance',att.name,'total_extra_hours',str(time_in_standard_format))
+                    frappe.db.set_value('Attendance',att.name,'total_extra_hours',timedelta_to_hhmmss(time_in_standard_format))
             else:
                 frappe.db.set_value('Attendance',att.name,'total_working_hours',"00:00:00")
                 frappe.db.set_value('Attendance',att.name,'working_hours',"0.0")
@@ -2296,7 +2343,7 @@ from datetime import datetime, timedelta
 def ot_without_break(from_date,to_date):
     # method to deduct the break time from the OT hours
 
-    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=','2')},['*'],order_by='employee_name ASC')
+    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=','2'),'manually_corrected':('!=','1')},['*'],order_by='employee_name ASC')
     i=0
     import traceback
     frappe.log_error('Error in Ot method: {}'.format(traceback.format_exc()))
@@ -2626,11 +2673,13 @@ def ot_without_break(from_date,to_date):
                     frappe.db.commit()
                     frappe.db.set_value('Attendance',att.name,'overtime_request',ot.name)
 
+    cancel_stale_ot_requests(from_date, to_date)
+
 
 @frappe.whitelist()
 def ot_without_break_with_employee(from_date,to_date,employee):
     # method to deduct the break time from the OT hours
-    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=','2'),'employee':employee},['*'])
+    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=','2'),'employee':employee,'manually_corrected':('!=','1')},['*'])
     i=0
     for att in attendance:
         if att.shift:
@@ -2970,6 +3019,8 @@ def ot_without_break_with_employee(from_date,to_date,employee):
                     frappe.db.commit()
                     frappe.db.set_value('Attendance',att.name,'overtime_request',ot.name)
 
+    cancel_stale_ot_requests(from_date, to_date, employee)
+
 
 @frappe.whitelist()
 def check_holiday(date, emp):
@@ -2996,6 +3047,10 @@ def check_holiday(date, emp):
 
 def get_checkin_shift(att_time,employee):
     # method to fetch shift based on the checkin start and end time
+    if employee:
+        default_shift = frappe.db.get_value("Employee", employee, "default_shift")
+        if default_shift:
+            return default_shift
     shift=''
     shift1 = frappe.db.get_value('Shift Type',{'name':'I'},['checkin_start_time','checkin_end_time'])
     shift2 = frappe.db.get_value('Shift Type',{'name':'II'},['checkin_start_time','checkin_end_time'])
@@ -3046,7 +3101,7 @@ def get_checkin_shift(att_time,employee):
 
 
 def att_shift_status_employee(from_date,to_date,employee):
-    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=','2'),'employee':employee},['*'])  
+    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=','2'),'employee':employee,'manually_corrected':('!=','1')},['*'])  
     ss=''
     for att in attendance:
         status = status_map.get(att.status, "")
@@ -3138,7 +3193,7 @@ def att_draft_to_submit_without_employee(from_date, to_date):
 @frappe.whitelist()
 def create_npd_allowance(from_date,to_date,employee):
     # method to mark the attendance status
-    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=','2'),"employee":employee},['*'])
+    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=','2'),"employee":employee,'manually_corrected':('!=','1')},['*'])
     od_wh=0.0
     for att in attendance:
 
@@ -3268,7 +3323,7 @@ def create_npd_allowance(from_date,to_date,employee):
 @frappe.whitelist()
 def create_npd_allowance_att(from_date,to_date):
     # method to mark the attendance status
-    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=','2')},['*'])
+    attendance = frappe.db.get_all('Attendance',{'attendance_date':('between',(from_date,to_date)),'docstatus':('!=','2'),'manually_corrected':('!=','1')},['*'])
     od_wh=0.0
     for att in attendance:
 
@@ -3401,8 +3456,8 @@ def add_ot_from_od(from_date,to_date):
     od_application=frappe.db.get_all("Overtime Request",{"docstatus":['!=',2],'od_date':["!=",''],'od_date':('between',(from_date,to_date)),'ot_from_od':1},['*'])
     if od_application:
         for od in od_application:
-            if frappe.db.exists('Attendance',{'attendance_date':od.od_date,'docstatus':('!=','2'),'employee':od.employee}):
-                attendance=frappe.db.get_value('Attendance',{'attendance_date':od.od_date,'docstatus':('!=','2'),'employee':od.employee},['name'])
+            if frappe.db.exists('Attendance',{'attendance_date':od.od_date,'docstatus':('!=','2'),'employee':od.employee,'manually_corrected':('!=','1')}):
+                attendance=frappe.db.get_value('Attendance',{'attendance_date':od.od_date,'docstatus':('!=','2'),'employee':od.employee,'manually_corrected':('!=','1')},['name'])
                 frappe.db.set_value("Attendance",attendance,'overtime_hours',od.ot_hours)
 
 @frappe.whitelist()
@@ -3410,13 +3465,13 @@ def add_ot_from_od_employee(from_date,to_date,employee):
     od_application=frappe.db.get_all("Overtime Request",{"docstatus":['!=',2],'od_date':["!=",''],'od_date':('between',(from_date,to_date)),'ot_from_od':1,'employee':employee},['*'])
     if od_application:
         for od in od_application:
-            if frappe.db.exists('Attendance',{'attendance_date':od.od_date,'docstatus':('!=','2'),'employee':od.employee}):
-                attendance=frappe.db.get_value('Attendance',{'attendance_date':od.od_date,'docstatus':('!=','2'),'employee':od.employee},['name'])
+            if frappe.db.exists('Attendance',{'attendance_date':od.od_date,'docstatus':('!=','2'),'employee':od.employee,'manually_corrected':('!=','1')}):
+                attendance=frappe.db.get_value('Attendance',{'attendance_date':od.od_date,'docstatus':('!=','2'),'employee':od.employee,'manually_corrected':('!=','1')},['name'])
                 frappe.db.set_value("Attendance",attendance,'overtime_hours',od.ot_hours)
 
 @frappe.whitelist()
 def update_ot_hrs(from_date,to_date):
-    od_application=frappe.db.get_all("Attendance",{"docstatus":['!=',2],'attendance_date':('between',(from_date,to_date))},['name','in_time','out_time','status'])
+    od_application=frappe.db.get_all("Attendance",{"docstatus":['!=',2],'attendance_date':('between',(from_date,to_date)),'manually_corrected':['!=',1]},['name','in_time','out_time','status'])
     if od_application:
         for od in od_application:
             if od.status=='On Leave':
@@ -3427,7 +3482,7 @@ def update_ot_hrs(from_date,to_date):
                 
 @frappe.whitelist()
 def update_ot_hrs_emp(from_date,to_date,employee):
-    od_application=frappe.db.get_all("Attendance",{'employee':employee,"docstatus":['!=',2],'attendance_date':('between',(from_date,to_date))},['name','in_time','out_time','status'])
+    od_application=frappe.db.get_all("Attendance",{'employee':employee,"docstatus":['!=',2],'attendance_date':('between',(from_date,to_date)),'manually_corrected':['!=',1]},['name','in_time','out_time','status'])
     if od_application:
         for od in od_application:
             if od.status=='On Leave':
@@ -3440,7 +3495,7 @@ def update_ot_hrs_emp(from_date,to_date,employee):
 
 @frappe.whitelist()
 def update_leave_attendance_status(from_date, to_date):
-    attendances = frappe.db.get_all("Attendance",{"attendance_date": ["between", [from_date, to_date]],"docstatus": ['!=',2] ,'leave_application':['!=','']}, ["name", "employee", "attendance_date", "leave_application"])
+    attendances = frappe.db.get_all("Attendance",{"attendance_date": ["between", [from_date, to_date]],"docstatus": ['!=',2] ,'leave_application':['!=',''],'manually_corrected':['!=',1]}, ["name", "employee", "attendance_date", "leave_application"])
     for att in attendances:
         if att.leave_application:
             leave_doc=frappe.get_doc('Leave Application',att.leave_application)
@@ -3469,7 +3524,7 @@ def update_leave_attendance_status(from_date, to_date):
 
 @frappe.whitelist()
 def update_leave_attendance_status_employee(from_date, to_date, employee):
-    attendances = frappe.db.get_all("Attendance",{"attendance_date": ["between", [from_date, to_date]],"docstatus": ["!=", 2],"employee": employee},["name", "employee", "attendance_date"])
+    attendances = frappe.db.get_all("Attendance",{"attendance_date": ["between", [from_date, to_date]],"docstatus": ["!=", 2],"employee": employee,'manually_corrected':['!=',1]},["name", "employee", "attendance_date"])
     for att in attendances:
         leave = frappe.db.get_value("Leave Application",{"employee": att.employee,"from_date": ["<=", att.attendance_date],"to_date": [">=", att.attendance_date],"docstatus": 1,"workflow_state": "Approved"},["name", "half_day", "half_day_date"],as_dict=True)
         if leave:
@@ -3494,7 +3549,7 @@ def update_leave_attendance_status_employee(from_date, to_date, employee):
 
 @frappe.whitelist()
 def update_leave_attendance_status(from_date, to_date):
-    attendances = frappe.db.get_all("Attendance",{"attendance_date": ["between", [from_date, to_date]],"docstatus": ["!=", 2]},["name", "employee", "attendance_date"])
+    attendances = frappe.db.get_all("Attendance",{"attendance_date": ["between", [from_date, to_date]],"docstatus": ["!=", 2],'manually_corrected':['!=',1]},["name", "employee", "attendance_date"])
     for att in attendances:
         leave = frappe.db.get_value("Leave Application",{"employee": att.employee,"from_date": ["<=", att.attendance_date],"to_date": [">=", att.attendance_date], "docstatus": 1,"workflow_state": "Approved" },["name", "half_day", "half_day_date"], as_dict=True)
         if leave:
@@ -3509,3 +3564,64 @@ def timedelta_to_time(td):
     hours, remainder = divmod(total_seconds, 3600)
     minutes, seconds = divmod(remainder, 60)
     return time(hours % 24, minutes, seconds)
+
+
+def attendance_sync_allowed(doc):
+	# Allow attendance writes only for approved documents.
+	# When an active workflow exists for the doctype, both "Approved" and
+	# "Rejected" workflow states submit the document (doc_status 1), so only
+	# "Approved" may sync attendance. Without a workflow any non-rejected submit is allowed.
+	from frappe.model.workflow import get_workflow_name
+
+	workflow_name = get_workflow_name(doc.doctype)
+	state_field = "workflow_state"
+	if workflow_name:
+		state_field = frappe.db.get_value("Workflow", workflow_name, "workflow_state_field") or "workflow_state"
+	state = doc.get(state_field) or doc.get("workflow_state")
+	if state == "Rejected":
+		return False
+	if not workflow_name:
+		return True
+	return state == "Approved"
+
+
+def enqueue_attendance_resync(employee, from_date, to_date):
+	# Queue an employee+date scoped attendance recompute after the current
+	# request commits, so approvals/cancellations reflect promptly without
+	# committing mid-transaction.
+	frappe.enqueue(
+		"tsi.mark_attendance.resync_attendance_for_employee",
+		employee=employee,
+		from_date=cstr(from_date),
+		to_date=cstr(to_date),
+		enqueue_after_commit=True,
+		job_name="att_resync_%s_%s_%s" % (employee, from_date, to_date),
+	)
+
+
+def resync_attendance_for_employee(employee, from_date, to_date):
+	# Recompute one employee's attendance for a date range after an
+	# application is approved or cancelled. Mirrors the mark_att cron
+	# pipeline, scoped to a single employee.
+	checkins = frappe.db.sql(
+		"""select * from `tabEmployee Checkin`
+		where date(time) between %s and %s and employee = %s order by time""",
+		(from_date, to_date, employee),
+		as_dict=True,
+	)
+	for c in checkins:
+		mark_attendance_from_checkin(c.employee, c.time, c.log_type)
+	mark_absent_with_employee(from_date, to_date, employee)
+	mark_wh_ot_with_employee(from_date, to_date, employee)
+	mark_late_early_with_employee(employee, from_date, to_date)
+	att_shift_status_with_employee(from_date, to_date, employee)
+	update_leave_attendance_status_employee(from_date, to_date, employee)
+
+
+def leave_application_attendance_sync(doc, method=None):
+	# doc_events handler for Leave Application submit/cancel.
+	# HRMS marks On Leave/Half Day on approval; this re-syncs the custom
+	# fields (leave_application link, flags, statuses) for the leave range.
+	if doc.docstatus == 1 and not attendance_sync_allowed(doc):
+		return
+	enqueue_attendance_resync(doc.employee, doc.from_date, doc.to_date)

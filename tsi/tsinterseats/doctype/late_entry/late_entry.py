@@ -9,6 +9,7 @@ from frappe.utils import get_first_day, get_last_day, format_datetime,get_url_to
 from frappe.utils import time_diff
 from dateutil.relativedelta import relativedelta
 from datetime import datetime
+from tsi.mark_attendance import attendance_sync_allowed, enqueue_attendance_resync
 class LateEntry(Document):
     def validate(self):
         # error will be thrown when permission hours exceeds 60 minutes
@@ -36,11 +37,30 @@ class LateEntry(Document):
             frappe.throw("Only two Permissions are allowed in a month.Kindly apply for Half Day Leave")
 
     def on_submit(self):
-        frappe.db.set_value("Attendance",{"name":self.attendance},'late_entry',1)
-        frappe.db.set_value("Attendance",{"name":self.attendance},'late_entry_application',self.name)
+        if not attendance_sync_allowed(self):
+            return
+        att_name = self.attendance or frappe.db.exists("Attendance", {
+            "employee": self.employee,
+            "attendance_date": self.permission_date,
+            "docstatus": ["!=", 2],
+        })
+        if att_name:
+            frappe.db.set_value("Attendance", att_name, 'late_entry', 1)
+            frappe.db.set_value("Attendance", att_name, 'late_entry_application', self.name)
+        # reconcile flags/hours/status promptly, and create + link the
+        # attendance row if it does not exist yet
+        enqueue_attendance_resync(self.employee, self.permission_date, self.permission_date)
     def on_cancel(self):
-        frappe.db.set_value("Attendance",{"name":self.attendance},'late_entry',0)
-        frappe.db.set_value("Attendance",{"name":self.attendance},'late_entry_application','')
+        att_name = self.attendance or frappe.db.exists("Attendance", {
+            "employee": self.employee,
+            "attendance_date": self.permission_date,
+            "docstatus": ["!=", 2],
+        })
+        if att_name:
+            frappe.db.set_value("Attendance", att_name, 'late_entry', 0)
+            frappe.db.set_value("Attendance", att_name, 'late_entry_hours', "00:00:00")
+            frappe.db.set_value("Attendance", att_name, 'late_entry_application', '')
+        enqueue_attendance_resync(self.employee, self.permission_date, self.permission_date)
 
 
 @frappe.whitelist()
@@ -81,3 +101,21 @@ def in_time(attendance_name):
 def date_validation(date):
     dayss = today() <date
     return dayss
+
+@frappe.whitelist()
+def late(doc, method):
+    # Attendance before_insert hook: link an approved Late Entry for this
+    # employee+date to the newly created Attendance, so mark_late_early
+    # treats it as a sanctioned late arrival instead of an auto Half Day.
+    late_entry = frappe.db.get_value(
+        "Late Entry",
+        {
+            "employee": doc.employee,
+            "permission_date": doc.attendance_date,
+            "docstatus": 1,
+            "workflow_state": "Approved",
+        },
+        "name",
+    )
+    if late_entry:
+        doc.late_entry_application = late_entry
